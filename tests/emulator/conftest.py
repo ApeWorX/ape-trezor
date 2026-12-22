@@ -1,51 +1,78 @@
 import os
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import pytest
-from ape import accounts
-from trezorlib.debuglink import DebugLink
+from ape import accounts, networks
+from trezorlib.debuglink import DebugLink, LayoutContent
 from trezorlib.transport import get_transport
 
-from ape_trezor.client import TrezorClient
-from ape_trezor.hdpath import HDBasePath
-from ape_trezor.utils import DEFAULT_ETHEREUM_HD_PATH
+from ape_trezor.client import EMULATOR_URL_ENV_VAR, get_emulator_path
 
-EMULATOR_ALIAS = "__emulator_test_alias__"
 HOME_SCREEN = "Homescreen"
+ADDRESS_SCREEN_TITLE = "Signing address"
 SCREEN_POLL_SECONDS = 0.3
 
 
 @pytest.fixture(scope="session")
 def debug_link():
-    debug_link = DebugLink(get_transport(os.environ["TREZOR_PATH"]).find_debug())
+    emulator_path = get_emulator_path(os.environ[EMULATOR_URL_ENV_VAR])
+    debug_link = DebugLink(get_transport(emulator_path).find_debug())
     yield debug_link
     debug_link.close()
 
 
-@pytest.fixture
-def approve_on_device(debug_link):
+@contextmanager
+def answer_device_prompts(
+    debug_link: DebugLink, should_approve: Callable[[LayoutContent], bool]
+) -> Iterator[None]:
     stop_event = threading.Event()
 
-    def approve_prompts():
+    def answer_prompts():
         while not stop_event.is_set():
-            if debug_link.read_layout(wait=False).main_component() == HOME_SCREEN:
+            layout = debug_link.read_layout(wait=False)
+            if layout.main_component() == HOME_SCREEN:
                 time.sleep(SCREEN_POLL_SECONDS)
-            else:
+            elif should_approve(layout):
                 debug_link.press_yes()
+            else:
+                debug_link.press_no()
 
-    approver = threading.Thread(target=approve_prompts, daemon=True)
-    approver.start()
+    answerer = threading.Thread(target=answer_prompts, daemon=True)
+    answerer.start()
     yield
     stop_event.set()
-    approver.join()
+    answerer.join()
 
 
 @pytest.fixture
-def trezor_account(approve_on_device):
-    container = accounts.containers["trezor"]
-    hd_base_path = HDBasePath(DEFAULT_ETHEREUM_HD_PATH)
-    address = TrezorClient(hd_base_path).get_account_path(0)
-    container.save_account(EMULATOR_ALIAS, address, f"{hd_base_path.get_account_path(0)}")
-    yield accounts.load(EMULATOR_ALIAS)
-    container.delete_account(EMULATOR_ALIAS)
+def approve_on_device(debug_link):
+    with answer_device_prompts(debug_link, lambda _layout: True):
+        yield
+
+
+@pytest.fixture
+def reject_on_device(debug_link):
+    # The address screen has no cancel, its no button opens an "Address mismatch?" help dialog.
+    with answer_device_prompts(debug_link, lambda layout: layout.title() == ADDRESS_SCREEN_TITLE):
+        yield
+
+
+@pytest.fixture
+def connection():
+    with networks.ethereum.local.use_provider("test") as provider:
+        yield provider
+
+
+@pytest.fixture
+def funded_account(connection):
+    account = accounts.load("emulator-0")
+    accounts.test_accounts[0].transfer(account, "1 ether")
+    return account
+
+
+@pytest.fixture
+def trezor_account(funded_account, approve_on_device):
+    return funded_account

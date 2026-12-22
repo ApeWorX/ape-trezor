@@ -87,6 +87,11 @@ def test_main_accounts_list(runner, ape_cli, existing_key_file):
     assert "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B (alias: 'harambe_lives')" in result.output
 
 
+def test_cli_registered_as_ape_subcommand(runner, ape_cli):
+    result = runner.invoke(ape_cli, ("trezor", "--help"), catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+
+
 def test_delete(runner, cli, existing_key_file):
     result = runner.invoke(cli, ("delete", "harambe_lives"), catch_exceptions=False)
     assert result.exit_code == 0, result.output

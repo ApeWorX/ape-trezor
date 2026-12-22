@@ -123,6 +123,46 @@ $ ape trezor ctl device setup
 $ ape trezor ctl firmware
 ```
 
+## Testing with the Trezor emulator
+
+You can use the Trezor firmware emulator from [trezor-user-env](https://github.com/trezor/trezor-user-env) in place of a physical device.
+All you need is [Docker](https://www.docker.com/).
+
+Start the emulator:
+
+```bash
+ape trezor start-emulator
+```
+
+It boots a Trezor Model T loaded with the `all all ...` test seed and prints the line to point the plugin at the emulator:
+
+```bash
+export APE_TREZOR_EMULATOR_URL=udp://127.0.0.1:21324
+```
+
+With `APE_TREZOR_EMULATOR_URL` set, the plugin lists ten emulator accounts, `emulator-0` through `emulator-9`, so there is nothing to add:
+
+```bash
+ape trezor list
+```
+
+Open http://127.0.0.1:9002 to see the device screen and press its buttons.
+
+Use `--seed` to start the emulator with your own mnemonic, and `--port` / `--dashboard-port` to change the ports.
+Stop it with:
+
+```bash
+ape trezor stop-emulator
+```
+
+To run the emulator test suite, which approves every prompt for you:
+
+```bash
+pytest tests/emulator -n 0
+```
+
+These tests skip when `APE_TREZOR_EMULATOR_URL` is unset.
+
 ## Development
 
 Please see the [contributing guide](CONTRIBUTING.md) to learn more how to contribute to this project.

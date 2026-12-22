@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -10,6 +11,7 @@ from eth_pydantic_types import HexBytes
 from eth_typing import HexAddress, HexStr
 
 from ape_trezor import _cli
+from ape_trezor.client import EMULATOR_URL_ENV_VAR
 from ape_trezor.hdpath import HDBasePath, HDPath
 from ape_trezor.utils import DEFAULT_ETHEREUM_HD_PATH
 
@@ -98,3 +100,17 @@ def hd_path():
 @pytest.fixture(scope="session")
 def account_hd_path():
     return HDPath("m/44'/60'/0'/1")
+
+
+@pytest.fixture
+def emulator_url(request, mocker):
+    url = getattr(request, "param", "udp://127.0.0.1:21324")
+    mocker.patch.dict(os.environ, {EMULATOR_URL_ENV_VAR: url})
+    return url
+
+
+@pytest.fixture
+def mock_emulator_client(mocker, accounts):
+    patch = mocker.patch("ape_trezor.accounts.TrezorClient")
+    patch.return_value.get_account_path.return_value = accounts.test_accounts[0].address
+    return patch
