@@ -1,20 +1,24 @@
 import json
+import os
 from collections.abc import Iterator
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 from ape.api import AccountAPI, AccountContainerAPI, PluginConfig, TransactionAPI
+from ape.exceptions import SignatureError
 from ape.types import AddressType, MessageSignature, TransactionSignature
 from eip712 import EIP712Message
 from eip712.messages import extract_eip712_struct_message
 from eth_account.messages import SignableMessage, encode_defunct
 from eth_pydantic_types import HexBytes
 
-from ape_trezor.client import TrezorAccountClient
+from ape_trezor.client import EMULATOR_URL_ENV_VAR, TrezorAccountClient, TrezorClient
 from ape_trezor.exceptions import TrezorAccountError, TrezorSigningError
-from ape_trezor.hdpath import HDPath
+from ape_trezor.hdpath import HDBasePath, HDPath
 from ape_trezor.utils import DEFAULT_ETHEREUM_HD_PATH
+
+EMULATOR_ACCOUNT_COUNT = 10
 
 
 class TrezorConfig(PluginConfig):
@@ -28,16 +32,20 @@ class AccountContainer(AccountContainerAPI):
 
     @property
     def aliases(self) -> Iterator[str]:
-        for p in self._account_files:
-            yield p.stem
+        for account in self.accounts:
+            yield account.alias
 
     def __len__(self) -> int:
-        return len([*self._account_files])
+        return len([*self.accounts])
 
     @property
     def accounts(self) -> Iterator[AccountAPI]:
         for account_file in self._account_files:
             yield TrezorAccount(account_file_path=account_file)
+
+        if os.environ.get(EMULATOR_URL_ENV_VAR):
+            for account_id in range(EMULATOR_ACCOUNT_COUNT):
+                yield EmulatorAccount(account_id=account_id)
 
     def save_account(self, alias: str, address: str, hd_path: str):
         """
@@ -92,6 +100,9 @@ class TrezorAccount(AccountAPI):
             # TODO: Investigate why doesn't work.
             try:
                 signed_msg = self.client.sign_typed_data_hash(msg.header, msg.body)
+            except SignatureError:
+                raise
+
             except Exception as err:
                 raise TrezorAccountError(
                     "Signing typed data hash is not generally not recommended. "
@@ -180,6 +191,25 @@ class TrezorAccount(AccountAPI):
 
         txn.signature = TransactionSignature(v=v, r=r, s=s)
         return txn
+
+
+class EmulatorAccount(TrezorAccount):
+    account_file_path: Path | None = None  # type: ignore[assignment]
+    account_id: int
+
+    @property
+    def alias(self) -> str:
+        return f"emulator-{self.account_id}"
+
+    @property
+    def hd_path(self) -> HDPath:
+        return HDBasePath(DEFAULT_ETHEREUM_HD_PATH).get_account_path(self.account_id)
+
+    @cached_property
+    def address(self) -> AddressType:  # type: ignore[override]
+        client = TrezorClient(HDBasePath(DEFAULT_ETHEREUM_HD_PATH))
+        address = client.get_account_path(self.account_id)
+        return self.network_manager.ethereum.decode_address(address)
 
 
 def _create_client(address: AddressType, hd_path: HDPath):

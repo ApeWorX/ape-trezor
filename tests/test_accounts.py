@@ -1,6 +1,7 @@
 import pytest
+from ape.exceptions import SignatureError
 from ape_ethereum.transactions import DynamicFeeTransaction, StaticFeeTransaction
-from eth_account.messages import encode_defunct
+from eth_account.messages import SignableMessage, encode_defunct
 
 
 @pytest.fixture
@@ -18,6 +19,20 @@ def trezor_account(mocker, accounts, address, account_hd_path, mock_client):
         yield account
     finally:
         container.delete_account(alias)
+
+
+def test_accounts_include_emulator_accounts(accounts, emulator_url, mock_emulator_client):
+    emulator_accounts = [
+        account
+        for account in accounts.containers["trezor"].accounts
+        if account.alias.startswith("emulator-")
+    ]
+    assert [account.alias for account in emulator_accounts] == [
+        f"emulator-{account_id}" for account_id in range(10)
+    ]
+    assert emulator_accounts[3].hd_path.path == "m/44'/60'/0'/0/3"
+    emulator_address = mock_emulator_client.return_value.get_account_path.return_value
+    assert all(account.address == emulator_address for account in emulator_accounts)
 
 
 @pytest.fixture
@@ -59,6 +74,13 @@ def test_sign_personal_message(trezor_account, mock_client, constants):
     assert actual.r == constants.SIG_R
     assert actual.s == constants.SIG_S
     mock_client.sign_personal_message.assert_called_once_with(b"Hello Apes")
+
+
+def test_sign_message_typed_data_hash_rejected(trezor_account, mock_client):
+    message = SignableMessage(version=b"\x01", header=b"\x01" * 32, body=b"\x02" * 32)
+    mock_client.sign_typed_data_hash.side_effect = SignatureError("Signing was rejected.")
+    with pytest.raises(SignatureError, match="Signing was rejected."):
+        trezor_account.sign_message(message)
 
 
 def test_sign_static_fee_transaction(

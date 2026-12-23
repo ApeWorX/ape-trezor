@@ -139,6 +139,35 @@ def delete_all(cli_ctx, skip_confirmation):
         click.echo(f"Account '{account.alias}' has been removed.")
 
 
+@cli.command(short_help="Start a Trezor emulator in Docker")
+@ape_cli_context()
+@click.option("--port", default=21324, show_default=True, help="Port ape-trezor connects to.")
+@click.option(
+    "--dashboard-port", default=9002, show_default=True, help="Port of the emulator dashboard."
+)
+@click.option("--seed", help="BIP39 mnemonic for the device. Defaults to the `all all ...` seed.")
+def start_emulator(cli_ctx, port, dashboard_port, seed):
+    """Start a Trezor Model T emulator from trezor-user-env"""
+    from ape_trezor.client import EMULATOR_URL_ENV_VAR
+    from ape_trezor.emulator import DEFAULT_SEED, start_emulator
+
+    start_emulator(port, dashboard_port, seed=seed or DEFAULT_SEED)
+    cli_ctx.logger.success(
+        f"Trezor emulator running. Open http://127.0.0.1:{dashboard_port} to see it."
+    )
+    click.echo(f"export {EMULATOR_URL_ENV_VAR}=udp://127.0.0.1:{port}")
+
+
+@cli.command(short_help="Stop the Trezor emulator")
+@ape_cli_context()
+def stop_emulator(cli_ctx):
+    """Stop the Trezor emulator started by start-emulator"""
+    from ape_trezor.emulator import stop_emulator
+
+    stop_emulator()
+    cli_ctx.logger.success("Trezor emulator stopped.")
+
+
 @cli.command(short_help="Sign a message with your Trezor device")
 @click.argument("alias")
 @click.argument("message")

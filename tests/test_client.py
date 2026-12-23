@@ -1,10 +1,23 @@
 import ape
 import pytest
+from ape.exceptions import SignatureError
 from ape.logging import LogLevel
 from eth_pydantic_types import HexBytes
+from trezorlib.exceptions import Cancelled, DeviceLockedError
 from trezorlib.messages import SafetyCheckLevel
+from trezorlib.transport import TransportException
 
-from ape_trezor.client import TrezorAccountClient, TrezorClient, extract_signature_vrs_bytes
+from ape_trezor.client import (
+    TrezorAccountClient,
+    TrezorClient,
+    extract_signature_vrs_bytes,
+    open_session,
+)
+from ape_trezor.exceptions import (
+    TrezorClientConnectionError,
+    TrezorDeviceLockedError,
+    TrezorDeviceNotFoundError,
+)
 
 
 @pytest.fixture
@@ -13,14 +26,24 @@ def mock_device_session(mocker):
 
 
 @pytest.fixture
-def patch_create_default_client(mocker, mock_device_session):
+def mock_get_transport(mocker):
+    return mocker.patch("ape_trezor.client.get_transport")
+
+
+@pytest.fixture
+def patch_create_default_client(mocker, mock_device_session, mock_get_transport):
     mock_device_client = mocker.MagicMock()
-    mock_device_client.get_session = lambda: mock_device_session
+    mock_device_client.get_session.return_value = mock_device_session
 
     patch = mocker.patch("ape_trezor.client.get_default_client")
     patch.return_value = mock_device_client
 
     return patch
+
+
+@pytest.fixture
+def mock_signing_call(request, mocker):
+    return mocker.patch(f"ape_trezor.client.{request.param}")
 
 
 @pytest.fixture
@@ -76,6 +99,54 @@ def dynamic_fee_transaction(base_transaction_values, constants):
     }
 
 
+@pytest.mark.parametrize(
+    "emulator_url",
+    [
+        pytest.param("udp://127.0.0.1:21324", id="with-scheme"),
+        pytest.param("127.0.0.1:21324", id="without-scheme"),
+    ],
+    indirect=True,
+)
+def test_open_session_emulator_url(
+    emulator_url, patch_create_default_client, mock_get_transport, mock_device_session
+):
+    assert open_session() == mock_device_session
+    mock_get_transport.assert_called_once_with("udp:127.0.0.1:21324", prefix_search=True)
+
+
+@pytest.mark.parametrize(
+    ("failing_call", "error", "expected_error"),
+    [
+        pytest.param(
+            "get_transport",
+            TransportException("No Trezor device found"),
+            TrezorDeviceNotFoundError,
+            id="not-found",
+        ),
+        pytest.param(
+            "get_default_client",
+            TransportException("Error opening device"),
+            TrezorClientConnectionError,
+            id="unopenable",
+        ),
+        pytest.param("get_session", DeviceLockedError(), TrezorDeviceLockedError, id="locked"),
+    ],
+)
+def test_open_session_connection_failure(
+    patch_create_default_client, mock_get_transport, failing_call, error, expected_error
+):
+    failing_calls = {
+        "get_transport": mock_get_transport,
+        "get_default_client": patch_create_default_client,
+        "get_session": patch_create_default_client.return_value.get_session,
+    }
+    failing_calls[failing_call].side_effect = error
+    with pytest.raises(TrezorClientConnectionError) as err_info:
+        open_session()
+
+    assert err_info.type is expected_error
+
+
 class TestTrezorClient:
     @pytest.fixture
     def client(self, hd_path, mock_device_session):
@@ -105,13 +176,16 @@ class TestTrezorAccountClient:
         return TrezorAccountClient(address, account_hd_path, session=mock_device_session)
 
     def test_sign_personal_message(
-        self, mocker, account_client, account_hd_path, signature, constants
+        self, mocker, capsys, account_client, account_hd_path, signature, constants
     ):
         patch = mocker.patch("ape_trezor.client.sign_message")
         mock_response = mocker.MagicMock()
         mock_response.signature = signature
         patch.return_value = mock_response
         v, r, s = account_client.sign_personal_message(b"Hello Apes")
+        output = capsys.readouterr()
+        assert "Please confirm on your Trezor device." in output.err
+        assert output.out == ""
         assert v == constants.SIG_V
         assert r == constants.SIG_R
         assert s == constants.SIG_S
@@ -201,3 +275,34 @@ class TestTrezorAccountClient:
             "Please ensure you are only using addresses on the Ethereum ecosystem."
         )
         assert caplog.records[-1].message == expected_warning
+
+    @pytest.mark.parametrize(
+        ("mock_signing_call", "sign"),
+        [
+            pytest.param(
+                "sign_message",
+                lambda client: client.sign_personal_message(b"Hello Apes"),
+                id="personal-message",
+            ),
+            pytest.param(
+                "sign_typed_data",
+                lambda client: client.sign_typed_data({}),
+                id="typed-data",
+            ),
+            pytest.param(
+                "sign_typed_data_hash",
+                lambda client: client.sign_typed_data_hash(b"", b""),
+                id="typed-data-hash",
+            ),
+            pytest.param(
+                "sign_tx_eip1559",
+                lambda client: client.sign_dynamic_fee_transaction(),
+                id="transaction",
+            ),
+        ],
+        indirect=["mock_signing_call"],
+    )
+    def test_sign_rejected_on_device(self, account_client, mock_signing_call, sign):
+        mock_signing_call.side_effect = Cancelled
+        with pytest.raises(SignatureError, match="rejected on the Trezor device"):
+            sign(account_client)

@@ -39,9 +39,21 @@ class TrezorClientError(TrezorAccountError):
 
 
 class TrezorClientConnectionError(TrezorClientError):
-    def __init__(self):
-        message = (
-            "Unable to open Trezor device path. "
-            "Make sure you have your device unlocked via the passcode."
-        )
+    def __init__(
+        self,
+        message: str = (
+            "Unable to open the Trezor device. "
+            "Make sure no other app, such as Trezor Suite, is using it."
+        ),
+    ):
         super().__init__(message)
+
+
+class TrezorDeviceNotFoundError(TrezorClientConnectionError):
+    def __init__(self, message: str = "No Trezor device found. Make sure it is plugged in."):
+        super().__init__(message)
+
+
+class TrezorDeviceLockedError(TrezorClientConnectionError):
+    def __init__(self):
+        super().__init__("The Trezor device is locked. Unlock it with your PIN and try again.")

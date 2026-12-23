@@ -74,6 +74,35 @@ jobs:
         - name: Run Tests
           run: uv run ape test -m "not fuzzing" -s --cov=ape_trezor -n auto
 
+    emulator:
+        runs-on: ubuntu-latest
+
+        env:
+            APE_TREZOR_EMULATOR_URL: udp://127.0.0.1:21324
+
+        steps:
+        - uses: actions/checkout@v6
+          with:
+            fetch-depth: 0
+
+        - name: Install uv
+          uses: astral-sh/setup-uv@v7
+          with:
+              python-version: "3.12"
+
+        - name: Install Dependencies
+          run: uv sync --group test
+
+        - name: Start Trezor Emulator
+          run: uv run ape trezor start-emulator
+
+        - name: Run Emulator Tests
+          run: uv run ape test tests/emulator -n 0 -s --no-cov
+
+        - name: Show Emulator Logs
+          if: failure()
+          run: docker logs ape-trezor-emulator
+
 # NOTE: uncomment this block after you've marked tests with @pytest.mark.fuzzing
 #    fuzzing:
 #        runs-on: ubuntu-latest
